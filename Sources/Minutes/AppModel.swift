@@ -558,7 +558,7 @@ final class AppModel: ObservableObject {
         stageText[id] = "Preparing…"
         streamingSummary[id] = nil
         let onlyPending = pendingOnly.remove(id) != nil
-        let result = await processor.process(meeting, settings: settings, onlyPending: onlyPending) { progress in
+        var result = await processor.process(meeting, settings: settings, onlyPending: onlyPending) { progress in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 switch progress {
@@ -574,6 +574,16 @@ final class AppModel: ObservableObject {
         }
         stageText[id] = nil
         streamingSummary[id] = nil
+        if let current = self.meeting(id) {
+            // Renamed or linked to a calendar event while it was processing: the processor saved its older copy.
+            if current.calendarEventID != meeting.calendarEventID || current.calendarEventTitle != meeting.calendarEventTitle {
+                result.calendarEventTitle = current.calendarEventTitle
+                result.calendarEventID = current.calendarEventID
+                result.attendees = current.attendees
+                try? store.save(result)
+            }
+            if current.title != meeting.title, let renamed = try? store.rename(result, to: current.title) { result = renamed }
+        }
         if let session = recording, session.meeting.id == id {
             // Resumed while this run was going: keep the new part, which the processor did not know about.
             var r = result
@@ -590,7 +600,7 @@ final class AppModel: ObservableObject {
             NotificationManager.shared.postNotesReady(meeting: result)
             scheduleSync(id)
         } else if let e = result.error {
-            lastError = e
+            lastError = "\(result.title): \(e)"
         }
     }
 
@@ -614,7 +624,7 @@ final class AppModel: ObservableObject {
                 m.error = nil
             } catch {
                 m.error = "Summary failed: \(error.localizedDescription)"
-                lastError = m.error
+                lastError = "\(m.title): \(m.error ?? "")"
             }
             m.status = .done
             try? store.save(m)

@@ -40,7 +40,30 @@ public final class MeetingStore: @unchecked Sendable {
 
     // MARK: Paths
 
-    public func folder(for meeting: Meeting) -> URL { root.appendingPathComponent(meeting.folderName, isDirectory: true) }
+    public func folder(for meeting: Meeting) -> URL {
+        root.appendingPathComponent(currentFolderName(of: meeting), isDirectory: true)
+    }
+
+    /// Folder names by meeting ID, as last created, renamed or listed by this store.
+    private var knownFolders: [UUID: String] = [:]
+    private let lock = NSLock()
+
+    private func remember(_ meeting: Meeting) {
+        lock.withLock { knownFolders[meeting.id] = meeting.folderName }
+    }
+
+    /// The meeting's folder on disk now. Copies of a `Meeting` taken before a rename (the recording session, a
+    /// processing run, a view) still carry the old folder name; writing there failed silently while recording and
+    /// lost the live transcript and the final pass of a meeting linked to its calendar event mid-call. So the folder is
+    /// looked up by the meeting's ID: the name this store last saw, else the copy's own name, else a scan of the library
+    /// (folders renamed in Finder).
+    public func currentFolderName(of meeting: Meeting) -> String {
+        let exists = { (name: String) in !name.isEmpty && self.fm.fileExists(atPath: self.root.appendingPathComponent(name).path) }
+        if let known = lock.withLock({ knownFolders[meeting.id] }), exists(known) { return known }
+        if exists(meeting.folderName) { return meeting.folderName }
+        if let found = list().first(where: { $0.id == meeting.id }) { return found.folderName }
+        return meeting.folderName
+    }
     public func file(_ name: String, for meeting: Meeting) -> URL { folder(for: meeting).appendingPathComponent(name) }
 
     /// "audio-me" for part 0, "audio-me-2" for part 1, …
@@ -74,23 +97,28 @@ public final class MeetingStore: @unchecked Sendable {
             n += 1
         }
         m.folderName = name
-        try fm.createDirectory(at: folder(for: m), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true)
+        remember(m)
         try save(m)
         return m
     }
 
     public func save(_ meeting: Meeting) throws {
-        try encoder.encode(meeting).write(to: file("meeting.json", for: meeting), options: .atomic)
+        var m = meeting
+        m.folderName = currentFolderName(of: meeting)
+        try encoder.encode(m).write(to: file("meeting.json", for: m), options: .atomic)
     }
 
     /// Renames the folder to match a new title (keeps the date prefix).
     public func rename(_ meeting: Meeting, to title: String) throws -> Meeting {
         var m = meeting
         m.title = title
+        m.folderName = currentFolderName(of: meeting)
         let newName = Self.folderName(date: m.startedAt, title: title)
-        if newName != meeting.folderName, !fm.fileExists(atPath: root.appendingPathComponent(newName).path) {
-            try fm.moveItem(at: folder(for: meeting), to: root.appendingPathComponent(newName))
+        if newName != m.folderName, !fm.fileExists(atPath: root.appendingPathComponent(newName).path) {
+            try fm.moveItem(at: folder(for: m), to: root.appendingPathComponent(newName))
             m.folderName = newName
+            remember(m)
         }
         try save(m)
         return m
@@ -109,15 +137,17 @@ public final class MeetingStore: @unchecked Sendable {
                 return nil
             }
             m.folderName = dir.lastPathComponent  // tolerate folders renamed in Finder
+            remember(m)
             return m
         }.sorted { $0.startedAt > $1.startedAt }
     }
 
     public func reload(_ meeting: Meeting) -> Meeting? {
-        guard let data = try? Data(contentsOf: file("meeting.json", for: meeting)),
+        let name = currentFolderName(of: meeting)
+        guard let data = try? Data(contentsOf: root.appendingPathComponent(name).appendingPathComponent("meeting.json")),
             var m = try? decoder.decode(Meeting.self, from: data)
         else { return nil }
-        m.folderName = meeting.folderName
+        m.folderName = name
         return m
     }
 

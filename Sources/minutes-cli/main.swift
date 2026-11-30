@@ -11,7 +11,9 @@ func usage() -> Never {
         usage:
           minutes-cli transcribe --model <\(AsrModelKind.allCases.map(\.rawValue).joined(separator: "|"))> [--jsonl out.jsonl] file...
           minutes-cli process [--library dir] [--title T] [--me me.wav] [--them them.wav] [--no-summary] [--data-protection]
+                              [--rename-to T]
               Imports the recordings as a meeting and runs the post-meeting pipeline (final transcript, speakers, notes).
+              --rename-to renames the meeting folder before processing, as linking a calendar event mid-recording does.
               --data-protection marks it as recorded in Data Protection mode: the --them track is dropped unheard
               and the notes are written from the microphone side only.
           minutes-cli record --seconds N [--library dir] [--live]
@@ -128,6 +130,12 @@ case "process":
         meeting.endedAt = meeting.startedAt.addingTimeInterval(Double(samples.count) / 16_000)
     }
     try store.save(meeting)
+    if let renamed = option("--rename-to") {
+        // The app renames a meeting's folder when it is linked to a calendar event, also while recording; the
+        // recorder and the processor keep their older copy. Processing that copy must still find the folder.
+        let moved = try store.rename(meeting, to: renamed)
+        print("renamed folder to: \(moved.folderName) (processing the copy that still says \(meeting.folderName))")
+    }
     let asr = AsrEngine(kind: settings.asrModel)
     let processor = MeetingProcessor(store: store, asr: asr)
     let t0 = Date()
