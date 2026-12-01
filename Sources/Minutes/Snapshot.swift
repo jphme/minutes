@@ -89,6 +89,10 @@ enum Snapshot {
                 }
                 .padding(12),
                 size: NSSize(width: 520, height: 0), to: directory.appendingPathComponent("toggle-data-protection.png"))
+            // The whole notes tab, down to the "Add context" box under the notes (shown with an API key only).
+            render(
+                MeetingDetailView(meeting: meeting).environmentObject(model).environmentObject(passive),
+                size: NSSize(width: 900, height: 2000), to: directory.appendingPathComponent("meeting-notes-full.png"))
         }
         checkTranscriptSpeed()
         exit(0)

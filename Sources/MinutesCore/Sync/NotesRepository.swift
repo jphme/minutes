@@ -13,6 +13,7 @@ private let log = MinutesLog("NotesSync")
 ///         notes.md                       encrypted: front matter (title, time, attendees) + generated notes
 ///         transcript.md                  encrypted
 ///         my-notes.md                    encrypted, only if the user typed notes
+///         context.md                     encrypted, only if the user added context after the meeting
 ///     days/2026/2026-11-09/              passive mode, one folder per day
 ///         notes.md                       encrypted: front matter + day summary (finished days) or running notes
 ///         transcript.md                  encrypted: the day's transcript in time order
@@ -51,12 +52,14 @@ public actor NotesRepository {
         public var meeting: Meeting
         public var summary: String
         public var userNotes: String
+        public var addedContext: String
         public var transcriptMarkdown: String
 
         public init(meeting: Meeting, store: MeetingStore) {
             self.meeting = meeting
             summary = store.read("summary.md", for: meeting) ?? ""
             userNotes = store.read("notes.md", for: meeting) ?? ""
+            addedContext = store.read(MeetingStore.addedContextFile, for: meeting) ?? ""
             let segments = store.loadTranscript(for: meeting)
             transcriptMarkdown = segments.isEmpty ? "" : store.transcriptMarkdown(segments, meeting: meeting)
         }
@@ -131,9 +134,11 @@ public actor NotesRepository {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             try Self.notesFile(export).write(to: dir.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
             try export.transcriptMarkdown.write(to: dir.appendingPathComponent("transcript.md"), atomically: true, encoding: .utf8)
-            let mine = dir.appendingPathComponent("my-notes.md")
-            let notes = export.userNotes.trimmingCharacters(in: .whitespacesAndNewlines)
-            if notes.isEmpty { try? fm.removeItem(at: mine) } else { try (notes + "\n").write(to: mine, atomically: true, encoding: .utf8) }
+            for (name, text) in [("my-notes.md", export.userNotes), ("context.md", export.addedContext)] {
+                let file = dir.appendingPathComponent(name)
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { try? fm.removeItem(at: file) } else { try (trimmed + "\n").write(to: file, atomically: true, encoding: .utf8) }
+            }
             written += 1
             titles.append(export.meeting.title)
         }
@@ -365,7 +370,7 @@ public actor NotesRepository {
         var index = """
             # Meetings
 
-            Newest first. Each folder has notes.md (front matter + notes), transcript.md and, if any, my-notes.md.
+            Newest first. Each folder has notes.md (front matter + notes), transcript.md and, if any, my-notes.md and context.md.
 
             | Start | Title | Minutes | Attendees |
             |---|---|---|---|
@@ -411,6 +416,7 @@ public actor NotesRepository {
           calendar event, speaker names) followed by the generated notes.
         - `.../transcript.md`: the speaker-labelled transcript ("Me" is the owner of the notes).
         - `.../my-notes.md`: notes typed by hand during the meeting, if any.
+        - `.../context.md`: context the owner added after the meeting (background, corrections, links), if any.
         - `days/<year>/<yyyy-mm-dd>/notes.md`: passive mode's notes for that day (the day summary once the day is
           over, the running notes while it lasts). `.../transcript.md`: the day's transcript ("Mic" is the
           microphone, "Mac" is sound the computer played).

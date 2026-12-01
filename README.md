@@ -10,6 +10,7 @@ a live transcript, and afterwards writes structured notes.
   leaves the Mac and is deleted after transcription unless you keep it.
 - **Notes with your own API key.** Claude Haiku 5.5 turns the transcript into a summary, decisions, action items and
   open questions, for about one cent per meeting hour. Only text is sent. Without a key you still get transcripts.
+  Add context after a meeting (background, corrections, links) and the notes are written again with web research.
 - **Data Protection mode.** One switch, and only your own microphone is transcribed: what the other participants say
   through your Mac is never captured, not even briefly. The notes are written from your side of the conversation and
   mark what they infer about the other side. Set the default in Settings, override it per meeting or day with the
@@ -83,6 +84,12 @@ Everything else is optional:
   main window. Afterwards, the calendar button in a meeting's header links it to a different event.
 - The main window and the menu bar offer the same things: record, passive mode, Settings (also ⌘,).
 - While recording, type your own notes next to the live transcript. The generated notes cover every point in them.
+  The live transcript hides what the microphone picks up of the other side from your speakers; the final transcript
+  after the meeting removes it more thoroughly.
+- After the meeting, **Add context** under the notes takes background on the people or topics, corrections, notes
+  you forgot, or links, and writes the notes again with it. For these notes Claude may search the web (at most five
+  searches, $0.01 each) and read the pages you linked, to get names and terms right; the searches go through
+  Anthropic's API, and nothing is searched for meetings without added context.
 - Recording stops 20 s after the call app releases the microphone, or with ⇧⌘R. If the same app takes the microphone
   again within 15 minutes (a dropped call), Minutes offers to **Continue** the meeting. Any meeting can also be
   continued, or merged with the one before it, from its ⋯ menu; speakers are matched across the parts by voice.
@@ -200,6 +207,7 @@ Every meeting is a folder in `~/Documents/Minutes` (configurable), readable by a
   meeting.json      metadata (title, times, app, attendees, speaker names, recording parts, status)
   summary.md        generated notes
   notes.md          your own notes
+  context.md        context you added after the meeting (background, corrections, links)
   transcript.md     readable transcript; transcript.json has word timings
   speakers.json     voice embedding per diarized speaker (matches speakers across recording parts)
   audio-me.m4a      only if "Keep audio recordings" is on (AAC, ~15 MB per hour); also audio-them.m4a,
@@ -227,6 +235,7 @@ meetings/2026/2026-11-09-1430-weekly-sync-b2a314b9/
   notes.md                            YAML front matter (title, start/end, attendees, event, speakers) + notes
   transcript.md
   my-notes.md                         your own notes, if any
+  context.md                          context you added after the meeting, if any
 days/2026/2026-11-09/
   notes.md                            the day summary, or the running notes while the day lasts
   transcript.md                       the day's transcript in time order (Mic / Mac)

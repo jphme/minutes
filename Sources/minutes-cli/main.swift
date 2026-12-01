@@ -20,8 +20,11 @@ func usage() -> Never {
               Records system audio + microphone into a new meeting folder (raw CAF, no post-processing).
           minutes-cli store-api-key
               Saves ANTHROPIC_API_KEY from the environment or ./.env to the keychain for the app.
-          minutes-cli summarize --library dir --meeting <folder name>
-              Regenerates the notes for an existing meeting.
+          minutes-cli summarize --library dir --meeting <folder name> [--context "text" | --context @file]
+              Regenerates the notes for an existing meeting. --context sets the context added after the meeting
+              (as "Update notes" in the app; "" removes it); with context, the model may search the web.
+          minutes-cli live-echo --library dir --meeting <folder name> [--show]
+              Compares the live transcript after echo filtering with the final transcript (echo left, speech lost).
           minutes-cli merge --library dir --meeting <folder> --with <folder> [--summarize]
               Appends the second meeting to the first (one transcript, speakers matched by voice).
           minutes-cli compare --library dir --meeting <folder> [--models model[:effort],...] [--languages German,English] --out file.json
@@ -143,6 +146,7 @@ case "process":
         switch p {
         case .stage(let s): FileHandle.standardError.write("[\(String(format: "%5.1f", Date().timeIntervalSince(t0)))s] \(s)\n".data(using: .utf8)!)
         case .summaryDelta(let d): FileHandle.standardError.write(d.data(using: .utf8)!)
+        case .summaryRestart: FileHandle.standardError.write("\n[preamble discarded (web research)]\n".data(using: .utf8)!)
         }
     }
     print("\nstatus: \(meeting.status.rawValue) \(meeting.error ?? "")")
@@ -180,16 +184,76 @@ case "summarize":
     guard let lib = option("--library"), let folder = option("--meeting") else { usage() }
     let store = MeetingStore(root: URL(fileURLWithPath: lib))
     guard var meeting = store.list().first(where: { $0.folderName == folder }) else { print("not found"); exit(1) }
+    if let context = option("--context") {
+        // Like "Update notes" in the app: saved as the meeting's added context (an empty string removes it).
+        let text = context.hasPrefix("@") ? try String(contentsOfFile: String(context.dropFirst()), encoding: .utf8) : context
+        let file = store.file(MeetingStore.addedContextFile, for: meeting)
+        if text.isEmpty { try? FileManager.default.removeItem(at: file) } else { try store.write(text, to: MeetingStore.addedContextFile, for: meeting) }
+    }
     let processor = MeetingProcessor(store: store, asr: AsrEngine(kind: settings.asrModel))
     let t0 = Date()
+    let stamp = { String(format: "%5.1f", Date().timeIntervalSince(t0)) }
     do {
         meeting = try await processor.summarize(meeting, settings: settings) { p in
-            if case .stage(let s) = p { FileHandle.standardError.write("[\(String(format: "%5.1f", Date().timeIntervalSince(t0)))s] \(s)\n".data(using: .utf8)!) }
+            switch p {
+            case .stage(let s): FileHandle.standardError.write("[\(stamp())s] \(s)\n".data(using: .utf8)!)
+            case .summaryRestart: FileHandle.standardError.write("[\(stamp())s] preamble discarded (web research)\n".data(using: .utf8)!)
+            case .summaryDelta: break
+            }
         }
         FileHandle.standardError.write("summary done in \(String(format: "%.1f", Date().timeIntervalSince(t0)))s\n".data(using: .utf8)!)
         print(store.read("summary.md", for: meeting) ?? "")
     } catch {
         print("error: \(error.localizedDescription)")
+    }
+case "live-echo":
+    // Measures the live echo filter on a meeting that has both live.jsonl and a final transcript: the final pass
+    // removes echo reliably, so microphone words that survive live filtering but are missing from the final "Me"
+    // lines are echo the filter missed, and final "Me" words the filter removed are the user's speech it lost.
+    guard let lib = option("--library"), let folder = option("--meeting") else { usage() }
+    let store = MeetingStore(root: URL(fileURLWithPath: lib))
+    guard let meeting = store.list().first(where: { $0.folderName == folder }) else { print("not found"); exit(1) }
+    var raw = [UUID: TranscriptSegment]()
+    for line in (store.read("live.jsonl", for: meeting) ?? "").split(separator: "\n") {
+        if let seg = try? JSONDecoder().decode(TranscriptSegment.self, from: Data(line.utf8)) { raw[seg.id] = seg }
+    }
+    let live = raw.values.filter { !$0.text.isEmpty }.sorted { $0.start < $1.start }
+    let t = Date()
+    let filtered = LiveEchoFilter.filter(live)
+    let ms = Date().timeIntervalSince(t) * 1000
+    // The app filters through the cache on every live update: replay the call line by line as it grew.
+    let cache = LiveEchoCache()
+    var updateTimes: [Double] = []
+    for n in stride(from: 1, through: live.count, by: 1) {
+        let t1 = Date()
+        _ = cache.filter(Array(live.prefix(n)))
+        updateTimes.append(Date().timeIntervalSince(t1) * 1000)
+    }
+    let cached = cache.filter(live)
+    print("cache: same result \(cached == filtered), \(String(format: "%.2f", updateTimes.reduce(0, +) / Double(max(updateTimes.count, 1)))) ms per live update on average, \(String(format: "%.2f", updateTimes.max() ?? 0)) ms at most")
+    let final = store.loadFinalTranscript(for: meeting) ?? []
+    func meWords(_ segs: [TranscriptSegment]) -> [String] {
+        segs.filter { $0.channel == .me }.flatMap { FinalTranscriber.normalizedWords($0.text) }
+    }
+    func counts(_ w: [String]) -> [String: Int] { w.reduce(into: [:]) { $0[$1, default: 0] += 1 } }
+    func surplus(_ a: [String], over b: [String]) -> Int {
+        let cb = counts(b)
+        return counts(a).reduce(0) { $0 + max(0, $1.value - (cb[$1.key] ?? 0)) }
+    }
+    let finalMe = meWords(final)
+    let before = meWords(live)
+    let after = meWords(filtered)
+    print("microphone words: final \(finalMe.count), live \(before.count), live filtered \(after.count) (\(String(format: "%.0f", ms)) ms)")
+    print("live words not in final (echo): before \(surplus(before, over: finalMe)), after \(surplus(after, over: finalMe))")
+    print("final words missing from live (lost speech): before \(surplus(finalMe, over: before)), after \(surplus(finalMe, over: after))")
+    if let out = option("--json") {
+        try JSONEncoder().encode(filtered).write(to: URL(fileURLWithPath: out))
+    }
+    if args.contains("--show") {
+        let kept = Dictionary(filtered.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for seg in live where seg.channel == .me && kept[seg.id]?.text != seg.text {
+            print("\n[\([TranscriptSegment].clock(seg.start))] \(seg.text)\n   → \(kept[seg.id]?.text ?? "(dropped)")")
+        }
     }
 case "merge":
     let settings = AppPaths.loadSettings()
