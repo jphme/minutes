@@ -239,7 +239,7 @@ public actor FinalTranscriber {
         }
     }
 
-    static func normalizedWords(_ text: String) -> [String] {
+    public static func normalizedWords(_ text: String) -> [String] {
         text.lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }

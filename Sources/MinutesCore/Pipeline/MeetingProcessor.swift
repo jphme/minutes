@@ -9,6 +9,8 @@ public actor MeetingProcessor {
     public enum Progress: Sendable {
         case stage(String)
         case summaryDelta(String)
+        /// The streamed text so far was the model's preamble to a web search: discard it.
+        case summaryRestart
     }
 
     private let store: MeetingStore
@@ -131,18 +133,22 @@ public actor MeetingProcessor {
         guard settings.llmProvider == .anthropic else { throw AnthropicError.missingKey }
         guard let key = Keychain.resolvedAPIKey() else { throw AnthropicError.missingKey }
         let model = model ?? AppSettings.summaryModel
-        let client = AnthropicClient(apiKey: key, model: model, effort: effort ?? AppSettings.summaryEffort)
         let input = Summarizer.Input(
             meeting: meeting, segments: segments, userNotes: store.read("notes.md", for: meeting) ?? "",
             context: Summarizer.background(settings: settings),
-            vocabulary: AppPaths.vocabularyTerms().map(\.term), language: settings.summaryLanguage)
-        progress?(.stage("Writing notes…"))
+            vocabulary: AppPaths.vocabularyTerms().map(\.term), language: settings.summaryLanguage,
+            addedContext: store.read(MeetingStore.addedContextFile, for: meeting) ?? "")
+        // Web research only when the user added context: it costs time and money, and the context is what asks for it.
+        let client = AnthropicClient(
+            apiKey: key, model: model, effort: effort ?? AppSettings.summaryEffort, webTools: input.hasAddedContext)
+        progress?(.stage(input.hasAddedContext ? "Writing notes with your context…" : "Writing notes…"))
         let messages = Summarizer.messages(for: input)
-        let completion = try await client.complete(system: messages.system, user: messages.user) { delta in
-            progress?(.summaryDelta(delta))
-        }
+        let completion = try await client.complete(
+            system: messages.system, user: messages.user,
+            onDelta: { delta in progress?(.summaryDelta(delta)) },
+            onRestart: { progress?(.summaryRestart) })
         log.info(
-            "notes generated in \(String(format: "%.1f", completion.seconds)) s with \(completion.model): \(completion.inputTokens) in / \(completion.outputTokens) out tokens, $\(String(format: "%.4f", completion.costUSD))")
+            "notes generated in \(String(format: "%.1f", completion.seconds)) s with \(completion.model): \(completion.inputTokens) in / \(completion.outputTokens) out tokens, \(completion.webSearches) web searches, \(completion.webFetches) fetches, $\(String(format: "%.4f", completion.costUSD))")
         return (Summarizer.parse(completion.text), completion)
     }
 

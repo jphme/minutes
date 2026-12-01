@@ -11,6 +11,8 @@ struct MeetingDetailView: View {
     @Local private var title = ""
     @Local private var userNotes = ""
     @Local private var notesSaveTask: Task<Void, Never>?
+    @Local private var addedContext = ""
+    @Local private var contextSaveTask: Task<Void, Never>?
     @Local private var copied: String?
 
     private var isLive: Bool { model.recording?.meeting.id == meeting.id }
@@ -34,10 +36,15 @@ struct MeetingDetailView: View {
         .onAppear {
             title = meeting.title
             userNotes = model.notes(for: meeting)
+            addedContext = model.addedContext(for: meeting)
             if isLive { tab = .notes }
         }
         .onChange(of: meeting.title) { _, new in title = new }
-        .onDisappear { flushNotes() }
+        .onDisappear {
+            flushNotes()
+            contextSaveTask?.cancel()
+            model.saveAddedContext(addedContext, for: meeting)
+        }
         .toolbar {
             ToolbarItemGroup {
                 DataProtectionToggle(
@@ -187,6 +194,7 @@ struct MeetingDetailView: View {
                             }
                         }
                     }
+                    if model.hasAPIKey { contextSection }
                     DisclosureGroup("My notes") {
                         notesEditor(prompt: "Your own notes for this meeting.")
                             .frame(minHeight: 140)
@@ -201,19 +209,70 @@ struct MeetingDetailView: View {
         }
     }
 
+    /// Context added after the meeting: background on people and topics, corrections, links. "Update notes" saves
+    /// it and writes the notes again with it; the model may then search the web and read the links.
+    private var contextSection: some View {
+        let saved = model.addedContext(for: meeting).trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = addedContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasNotes = !(model.summary(for: meeting) ?? "").isEmpty
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Add context").font(.headline)
+            Text("Background on the people or topics, corrections, notes you forgot, links. The notes are written again with it, and Claude may search the web to get names and terms right.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            editor(
+                text: $addedContext,
+                prompt: "For example: “Anna Schmidt is CTO of Acme and decides on the budget.” Or paste a link."
+            ) { scheduleContextSave() }
+            .frame(height: 110)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
+            HStack {
+                if !saved.isEmpty, draft == saved, !isBusy, model.notesIncludeAddedContext(meeting) {
+                    Label("The notes include this context.", systemImage: "checkmark").font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    contextSaveTask?.cancel()
+                    model.regenerateSummary(meeting, addedContext: addedContext)
+                } label: {
+                    Label(hasNotes ? "Update notes" : "Write notes", systemImage: "sparkles")
+                }
+                .help("Write the notes again with this context")
+                .disabled(isBusy || (draft.isEmpty && saved.isEmpty))
+            }
+        }
+    }
+
     private func notesEditor(prompt: String) -> some View {
+        editor(text: $userNotes, prompt: prompt) { scheduleNotesSave() }
+    }
+
+    private func editor(text: Binding<String>, prompt: String, onChange: @escaping () -> Void) -> some View {
         ZStack(alignment: .topLeading) {
-            TextEditor(text: $userNotes)
+            TextEditor(text: text)
                 .font(.system(size: 14))
                 .scrollContentBackground(.hidden)
                 .padding(12)
-                .onChange(of: userNotes) { _, _ in scheduleNotesSave() }
-            if userNotes.isEmpty {
+                .onChange(of: text.wrappedValue) { _, _ in onChange() }
+            if text.wrappedValue.isEmpty {
                 Text(prompt).foregroundStyle(.tertiary).padding(.horizontal, 17).padding(.vertical, 12)
                     .allowsHitTesting(false)
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private func scheduleContextSave() {
+        contextSaveTask?.cancel()
+        let text = addedContext
+        let m = meeting
+        contextSaveTask = Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            model.saveAddedContext(text, for: m)
+        }
     }
 
     private func scheduleNotesSave() {

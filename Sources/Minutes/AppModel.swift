@@ -21,6 +21,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var modelStatus: String?
     @Published private(set) var stageText: [UUID: String] = [:]
     @Published private(set) var streamingSummary: [UUID: String] = [:]
+    /// Hides loudspeaker echo in the live transcript; filters only the lines that changed since the last update.
+    private let liveEcho = LiveEchoCache()
     /// Elapsed time and audio levels of the recording. They change ten times a second, so they live in their own
     /// object: as properties of this model they made every view that shows anything of it update ten times a
     /// second, the live transcript included.
@@ -292,11 +294,39 @@ final class AppModel: ObservableObject {
 
     func summary(for meeting: Meeting) -> String? { store.read("summary.md", for: meeting) }
 
+    /// Context the user added after the meeting (background, corrections, links).
+    func addedContext(for meeting: Meeting) -> String { store.read(MeetingStore.addedContextFile, for: meeting) ?? "" }
+
+    /// Saves the added context without regenerating (so a draft survives switching meetings).
+    func saveAddedContext(_ text: String, for meeting: Meeting) {
+        guard text != addedContext(for: meeting) else { return }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try? FileManager.default.removeItem(at: store.file(MeetingStore.addedContextFile, for: meeting))
+        } else {
+            try? store.write(text, to: MeetingStore.addedContextFile, for: meeting)
+        }
+    }
+
+    /// Whether the notes were written after the added context was last changed.
+    func notesIncludeAddedContext(_ meeting: Meeting) -> Bool {
+        func modified(_ name: String) -> Date? {
+            (try? FileManager.default.attributesOfItem(atPath: store.file(name, for: meeting).path))?[.modificationDate] as? Date
+        }
+        guard let context = modified(MeetingStore.addedContextFile), let notes = modified("summary.md") else { return false }
+        return notes >= context
+    }
+
+    /// Saves the added context and writes the notes again with it; with context, the model may search the web.
+    func regenerateSummary(_ meeting: Meeting, addedContext text: String) {
+        saveAddedContext(text, for: meeting)
+        regenerateSummary(meeting)
+    }
+
     func transcript(for meeting: Meeting) -> [TranscriptSegment] {
         if let session = recording, session.meeting.id == meeting.id {
             // After a resume, earlier parts already have a final transcript.
             let earlier = session.part > 0 ? cached(meeting, final: true) { store.loadFinalTranscript(for: meeting) ?? [] } : []
-            let all = earlier + liveSegments.filter { !$0.text.isEmpty }
+            let all = earlier + liveEcho.filter(liveSegments.filter { !$0.text.isEmpty })
             return (self.meeting(meeting.id) ?? meeting).isProtected ? all.filter { $0.channel != .them } : all
         }
         return cached(meeting, final: false) { store.loadTranscript(for: meeting) }
@@ -442,6 +472,7 @@ final class AppModel: ObservableObject {
             }
             session.onWarning = { message in Task { @MainActor in AppModel.shared.lastError = message } }
             liveSegments = []
+            liveEcho.reset()
             recordingTrigger = app
             recording = session
             PassiveModel.shared.meetingStarted()
@@ -569,6 +600,7 @@ final class AppModel: ObservableObject {
                         self.update(m)
                     }
                 case .summaryDelta(let d): self.streamingSummary[id, default: ""] += d
+                case .summaryRestart: self.streamingSummary[id] = ""
                 }
             }
         }
@@ -618,6 +650,7 @@ final class AppModel: ObservableObject {
                         switch progress {
                         case .stage(let s): self?.stageText[id] = s
                         case .summaryDelta(let d): self?.streamingSummary[id, default: ""] += d
+                        case .summaryRestart: self?.streamingSummary[id] = ""
                         }
                     }
                 }

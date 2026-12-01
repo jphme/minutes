@@ -7,10 +7,14 @@ import Foundation
 ///         transcript.json     final segments ([TranscriptSegment]); live.jsonl while recording
 ///         transcript.md       readable transcript
 ///         notes.md            the user's own notes typed during the meeting
+///         context.md          context the user added after the meeting (background, corrections, links)
 ///         summary.md          generated meeting notes
 ///         audio-me.m4a / audio-them.m4a   recordings (CAF while recording/processing)
 ///         speakers.json       voice embeddings per diarized speaker
 public final class MeetingStore: @unchecked Sendable {
+    /// Context the user added after the meeting; the notes are rewritten with it (and with web research).
+    public static let addedContextFile = "context.md"
+
     public let root: URL
     private let fm = FileManager.default
     private let encoder: JSONEncoder = {
@@ -159,7 +163,7 @@ public final class MeetingStore: @unchecked Sendable {
             to: file("transcript.md", for: meeting), atomically: true, encoding: .utf8)
     }
 
-    /// Final transcript if present, otherwise whatever the live transcriber wrote.
+    /// Final transcript if present, otherwise whatever the live transcriber wrote (without loudspeaker echo).
     /// With Data Protection on, system-audio lines are never returned, even if a live file still holds some from
     /// before the switch.
     public func loadTranscript(for meeting: Meeting) -> [TranscriptSegment] {
@@ -190,7 +194,7 @@ public final class MeetingStore: @unchecked Sendable {
         for line in text.split(separator: "\n") {
             if let seg = try? JSONDecoder().decode(TranscriptSegment.self, from: Data(line.utf8)) { byID[seg.id] = seg }
         }
-        return byID.values.filter { !$0.text.isEmpty }.sorted { $0.start < $1.start }
+        return LiveEchoFilter.filter(byID.values.filter { !$0.text.isEmpty }.sorted { $0.start < $1.start })
     }
 
     public func transcriptMarkdown(_ segments: [TranscriptSegment], meeting: Meeting) -> String {
@@ -279,9 +283,11 @@ public final class MeetingStore: @unchecked Sendable {
                 try fm.moveItem(at: src, to: dst)
             }
         }
-        let notes = [read("notes.md", for: first), read("notes.md", for: second)]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        try write(notes.joined(separator: "\n\n"), to: "notes.md", for: merged)
+        for name in ["notes.md", Self.addedContextFile] {
+            let texts = [read(name, for: first), read(name, for: second)]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if !texts.isEmpty || name == "notes.md" { try write(texts.joined(separator: "\n\n"), to: name, for: merged) }
+        }
         try saveTranscript(segments, for: merged)
         try saveSpeakerEmbeddings(embeddings, for: merged)
         try save(merged)

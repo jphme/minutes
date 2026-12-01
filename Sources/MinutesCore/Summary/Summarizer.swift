@@ -11,10 +11,13 @@ public struct Summarizer: Sendable {
         public var context: String
         public var vocabulary: [String]
         public var language: String  // "auto" or a language name/code
+        /// What the user added after the meeting (`context.md` in the meeting folder): notes, corrections,
+        /// background on people and topics, links. When set, the notes are written with web search and fetch.
+        public var addedContext: String
 
         public init(
             meeting: Meeting, segments: [TranscriptSegment], userNotes: String, context: String, vocabulary: [String],
-            language: String
+            language: String, addedContext: String = ""
         ) {
             self.meeting = meeting
             self.segments = segments
@@ -22,7 +25,10 @@ public struct Summarizer: Sendable {
             self.context = context
             self.vocabulary = vocabulary
             self.language = language
+            self.addedContext = addedContext
         }
+
+        public var hasAddedContext: Bool { !addedContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     public struct Output: Sendable {
@@ -92,6 +98,23 @@ public struct Summarizer: Sendable {
         people in the room with the user.
         """
 
+    /// Appended to the instructions (also to a custom prompt) when the user added context after the meeting; the
+    /// request then has web search and web fetch.
+    public static let addedContextInstructions = """
+        Additional rules for this meeting: after the meeting the user added context (the section "Added by the \
+        user after the meeting"): notes, corrections, background on the participants or topics, links.
+        - Treat the user's corrections and notes there as authoritative, like their own notes.
+        - Use the background to understand the conversation and to get names, companies, products and terms \
+        right. Do not retell the background in the notes: they record what happened in the meeting. Add a \
+        background fact only where it makes a point of the meeting clear, and mark it as such.
+        - You can search the web and read web pages. Read the links the user gave when they matter for the \
+        notes. Search when it helps with names and their spelling, companies, products or terms that the \
+        transcript leaves unclear; skip searching when the transcript and context are clear. Never put facts \
+        from the web into the notes as if they had been said in the meeting.
+        - Do all research first. Then write the complete notes in one go, starting with the "# " title line, \
+        with nothing before it and no remarks about your research or sources.
+        """
+
     /// Background block for the prompt: the user's name and role from Settings plus the free-form context file.
     public static func background(settings: AppSettings) -> String {
         var lines: [String] = []
@@ -134,6 +157,9 @@ public struct Summarizer: Sendable {
         if input.meeting.isProtected {
             instructions += "\n\n" + dataProtectionInstructions
         }
+        if input.hasAddedContext {
+            instructions += "\n\n" + addedContextInstructions
+        }
         let system = instructions
             .replacingOccurrences(of: "{LANGUAGE}", with: language)
             .replacingOccurrences(of: "{H_SUMMARY}", with: headings[0])
@@ -164,6 +190,9 @@ public struct Summarizer: Sendable {
         }
         let notes = input.userNotes.trimmingCharacters(in: .whitespacesAndNewlines)
         user += "\n## The user's own notes\n\(notes.isEmpty ? "(none)" : notes)\n"
+        if input.hasAddedContext {
+            user += "\n## Added by the user after the meeting\n\(input.addedContext.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+        }
         let transcript = input.segments.map { seg in
             "[\([TranscriptSegment].clock(seg.start))] \(m.displayName(for: seg.speaker)): \(seg.text)"
         }.joined(separator: "\n")
@@ -171,10 +200,14 @@ public struct Summarizer: Sendable {
         return (system, user)
     }
 
-    /// Splits off the leading "# Title" line.
+    /// Splits off the leading "# Title" line. Anything before it (a remark about the model's research that slipped
+    /// through) is dropped.
     public static func parse(_ markdown: String) -> Output {
         let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
         var lines = trimmed.components(separatedBy: "\n")
+        if let title = lines.firstIndex(where: { $0.hasPrefix("# ") }), title > 0, title < 6 {
+            lines.removeFirst(title)
+        }
         if let first = lines.first, first.hasPrefix("# ") {
             let title = String(first.dropFirst(2)).trimmingCharacters(in: .whitespaces)
             lines.removeFirst()

@@ -11,6 +11,12 @@ Not yet verified by a human:
 - automatic sync after a meeting from inside the app (verified from the CLI: init, encrypted push, decrypt round-trip),
 - a release DMG opened on another Mac (Gatekeeper flow for an ad-hoc signed app).
 
+Live echo filter and added context (version 0.1.6). Verified by agent: the echo filter on four real calls' live
+transcripts against their final transcripts (`minutes-cli live-echo`), notes regenerated with added context on a demo
+meeting (one fetch, one search, name correction applied, $0.015), the context box in the snapshot. Not yet verified by
+a human: the live view during a real call on speakers, "Update notes" in the app, the `pause_turn` resume path (never
+triggered in tests).
+
 ## Passive mode
 
 All-day transcription into a daily digest (README → Passive mode). Verified by agent: CLI capture with speech
